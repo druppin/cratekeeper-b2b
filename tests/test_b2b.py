@@ -64,11 +64,11 @@ class B2BTest(unittest.TestCase):
         _, warnings = self.run_pass(dry_run=True)
         self.assertEqual(warnings, [])
         with closing(self.host()) as con:
-            self.assertEqual(db.crate_members(con, "B2B · Sam"), {})  # dry run wrote nothing
+            self.assertEqual(db.crate_members(con, "B2B · Sam: Full library"), {})  # dry run wrote nothing
         _, warnings = self.run_pass()
         self.assertEqual(warnings, [])
         with closing(self.host()) as con:
-            everything = db.crate_members(con, "B2B · Sam")
+            everything = db.crate_members(con, "B2B · Sam: Full library")
             x, c = db.track_id(con, f"{root}/music/A/x.mp3"), db.track_id(con, f"{root}/music/A/c.mp3")
             self.assertEqual(set(everything), {1, c, x})  # the host's a; the guest's c (preferred) and x
             self.assertIsNone(db.track_id(con, f"{root}/music/A/a.mp3"))
@@ -103,7 +103,7 @@ class B2BTest(unittest.TestCase):
         self.run_pass()
         with closing(self.host()) as con:
             self.assertEqual(len(db.library_paths(con)), 3)
-            self.assertNotIn("B2B · Sam", [n for _, n, *_ in db.crates(con)])
+            self.assertFalse([n for _, n, *_ in db.crates(con) if n.startswith("B2B · Sam")])
         b2b.unmount.assert_not_called()
 
     def cue_stick(self, host_a_cues: int):
@@ -124,7 +124,7 @@ class B2BTest(unittest.TestCase):
             with self.subTest(host_a_cues=host_a_cues, rule=rule):
                 self.setUp()
                 lib = self.cue_stick(host_a_cues)
-                s = {**b2b.settings(self.settings), "prefer_cued": rule, "ignore_crates": ["Old rips"]}
+                s = {**b2b.DEFAULT_RULES, "prefer_cued": rule, "ignore_crates": ["Old rips"]}
                 with closing(self.host()) as con:
                     got = b2b.pick(con, lib, s, set())
                 self.assertEqual(got["music/A/a.mp3"],
@@ -140,7 +140,7 @@ class B2BTest(unittest.TestCase):
         with closing(self.host()) as con:
             a = db.track_id(con, f"{root}/music/A/a.mp3")
             self.assertIsNotNone(a)
-            self.assertIn(a, db.crate_members(con, "B2B · Sam"))
+            self.assertIn(a, db.crate_members(con, "B2B · Sam: Full library"))
             self.assertEqual(len(db.hot_cues(con, a)), 2)
         self.assertIn("loaded Sam: 2 track(s) added (1 for their hot cues), 1 already yours", done["b2b"])
 
@@ -150,6 +150,77 @@ class B2BTest(unittest.TestCase):
             self.assertIn("not a removable drive", REAL_UNMOUNT("/B2B"))
             run.assert_not_called()
 
+    def test_old_settings_become_the_defaults(self):
+        b2b.save({"ignore_crates": ["Old rips"], "prefer_cued": "more", "queue": [], "loaded": {}}, self.settings)
+        s = b2b.settings(self.settings)
+        self.assertEqual(s["defaults"], {"prefer_cued": "more", "ignore_crates": ["Old rips"], "ignore_playlists": []})
+        self.assertNotIn("prefer_cued", s)
+        new = b2b.rules_for(s, "Kim")  # a new guest: a copy of the defaults
+        new["prefer_cued"] = "never"
+        self.assertEqual(s["defaults"]["prefer_cued"], "more")
+
+    def test_each_guest_has_own_rules_and_reload_applies_changes(self):
+        self.cue_stick(0)  # guest's a has 2 hot cues, the host's none
+        sam = str(self.stick / stick.FOLDER)
+        with closing(db.connect(self.tmp / "guest.sqlite")) as con:
+            stick.export(con, self.tmp / "stick2", "Kim")
+        kim = str(self.tmp / "stick2" / stick.FOLDER)
+        b2b.save({"defaults": {"prefer_cued": "never"}, "guests": {"Sam": {"prefer_cued": "none"}}}, self.settings)
+        b2b.queue("load", sam, self.settings)
+        b2b.queue("load", kim, self.settings)
+        self.run_pass()
+        with closing(self.host()) as con:
+            self.assertIsNotNone(db.track_id(con, f"{sam}/music/A/a.mp3"))  # Sam's rule: the guest's, for its cues
+            self.assertIsNone(db.track_id(con, f"{kim}/music/A/a.mp3"))  # Kim got the defaults: never
+            self.assertIn(1, db.crate_members(con, "B2B · Kim: Full library"))
+            kim_x = db.track_id(con, f"{kim}/music/A/x.mp3")
+        s = b2b.settings(self.settings)
+        self.assertEqual(s["guests"]["Kim"]["prefer_cued"], "never")  # kept, whatever the defaults become
+        self.assertEqual(s["loaded_rules"][kim]["prefer_cued"], "never")
+
+        s["guests"]["Kim"]["prefer_cued"] = "none"
+        b2b.save(s, self.settings)
+        b2b.queue("reload", kim, self.settings)
+        done, warnings = self.run_pass()
+        self.assertEqual(warnings, [])
+        self.assertTrue(done["b2b"][-1].startswith("reloaded Kim: "), done)
+        with closing(self.host()) as con:
+            self.assertIsNotNone(db.track_id(con, f"{kim}/music/A/a.mp3"))
+            self.assertEqual(db.track_id(con, f"{kim}/music/A/x.mp3"), kim_x)  # the same row came back
+            self.assertIsNotNone(db.track_id(con, f"{sam}/music/A/a.mp3"))  # Sam untouched
+        s = b2b.settings(self.settings)
+        self.assertEqual(s["loaded_rules"][kim]["prefer_cued"], "none")
+        self.assertEqual(set(s["loaded"]), {sam, kim})
+        b2b.unmount.assert_not_called()  # the stick stays: it was loaded again
+
+    def test_export_modes(self):
+        with closing(sqlite3.connect(self.tmp / "host.sqlite")) as con, con:
+            con.execute("INSERT INTO crates (id, name) VALUES (2, '_holes'), (3, 'mine, hidden')")
+            con.execute("INSERT INTO crate_tracks VALUES (2, 1), (3, 3)")
+            con.execute("INSERT INTO Playlists (id, name, position, hidden) VALUES (1, 'Set', 1, 0)")
+            con.execute("INSERT INTO PlaylistTracks (playlist_id, track_id, position) VALUES (1, 1, 1)")
+        hidden = {"want": {3}, "parked": {9: {"name": "parked", "tracks": [3]}},
+                  "playlists_parked": {8: {"name": "old set", "tracks": [[2, 1, None]]}},
+                  "by_mods": {"crates": {2: "cue-guess"}, "playlists": {1: "x"}}}
+        with closing(self.host()) as con:
+            self.assertEqual(stick.lists_for(con, "performance", hidden), ({"Old rips": [2]}, {}))
+            self.assertEqual(stick.lists_for(con, "maintenance", hidden),
+                             ({"Old rips": [2], "_holes": [1], "mine, hidden": [3], "parked": [3]},
+                              {"Set": [1], "old set": [2]}))
+        with closing(db.connect(self.tmp / "guest.sqlite")) as con:  # what export writes: the lists given
+            stick.export(con, self.stick, "Sam", crates={"Picked": [3]}, playlists={})
+        lib = stick.read(self.stick / stick.FOLDER)
+        self.assertEqual((lib["crates"], lib["playlists"]), ({"Picked": ["music/A/x.mp3"]}, {}))
+
+    def test_drives(self):
+        media = self.tmp / "media"
+        (media / "EMPTY").mkdir(parents=True)
+        with closing(db.connect(self.tmp / "guest.sqlite")) as con:
+            stick.export(con, media / "STICK", "Sam")
+        self.assertEqual(stick.drives([media]), [{"path": media / "EMPTY", "guest": None, "tracks": 0},
+                                                 {"path": media / "STICK", "guest": "Sam", "tracks": 3}])
+        self.assertEqual(stick.drives([self.tmp / "nothing here"]), [])
+
     def test_same_song(self):
         self.assertEqual(stick.key("Noisia ", "Diplodocus!"), stick.key("noisia", "diplodocus"))
         self.assertEqual(stick.same_song([(1, 300.0), (2, 200.5)], 199), 2)
@@ -157,33 +228,8 @@ class B2BTest(unittest.TestCase):
         self.assertEqual(stick.same_song([(1, None)], 200), 1)
 
 
-
 class PageTest(unittest.TestCase):
-    def test_ticks_are_saved_and_load_is_queued(self):
-        import os
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        try:
-            from PySide6.QtCore import Qt
-            from PySide6.QtWidgets import QApplication
-            from cratekeeper_b2b.page import Page
-        except ImportError:
-            self.skipTest("needs PySide6")
-        QApplication.instance() or QApplication([])
-        tmp = Path(tempfile.mkdtemp())
-        make_db(tmp / "m.sqlite", [(str(tmp / "a.mp3"), 0)], str(tmp))
-        (tmp / "stick" / stick.FOLDER).mkdir(parents=True)
-        (tmp / "stick" / stick.FOLDER / "library.json").write_text("{}")
-        cfg = mock.Mock(mixxx_db=tmp / "m.sqlite")
-        with mock.patch.object(Page, "_start") as start:  # never runs `apply` on the real library
-            page = Page(cfg, tmp / "b2b.json")
-            page.stick.setText(str(tmp / "stick"))
-            page.load()
-            start.assert_called_once_with(["apply"])
-        self.assertEqual(b2b.settings(tmp / "b2b.json")["queue"], [{"op": "load", "root": str(tmp / "stick" / stick.FOLDER)}])
-        page.refresh()
-        self.assertIn("Waiting for Mixxx to close", page.status.text())
-
-    def test_cue_rule_is_saved_and_preview_lists_swaps(self):
+    def setUp(self):
         import os
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         try:
@@ -192,22 +238,79 @@ class PageTest(unittest.TestCase):
         except ImportError:
             self.skipTest("needs PySide6")
         QApplication.instance() or QApplication([])
-        tmp = Path(tempfile.mkdtemp())
+        self.tmp = tmp = Path(tempfile.mkdtemp())
         make_db(tmp / "host.sqlite", [(str(tmp / "a.mp3"), 0)], str(tmp))
-        (tmp / "guest").mkdir()
-        make_db(tmp / "guest.sqlite", [(str(tmp / "guest" / "a.mp3"), 3)], str(tmp / "guest"))
-        (tmp / "guest" / "a.mp3").write_bytes(b"audio")
+        (tmp / "g").mkdir()
+        make_db(tmp / "guest.sqlite", [(str(tmp / "g" / "a.mp3"), 3)], str(tmp / "g"))
+        (tmp / "g" / "a.mp3").write_bytes(b"audio")
+        self.media = tmp / "media"
         with closing(db.connect(tmp / "guest.sqlite")) as con:
-            stick.export(con, tmp / "stick", "Sam")
+            for drive, guest in (("STICK1", "Sam"), ("STICK2", "Kim")):
+                stick.export(con, self.media / drive, guest)
+        (self.media / "PLAIN").mkdir()
+        self.sam = str(self.media / "STICK1" / stick.FOLDER)
+        self.settings = tmp / "b2b.json"
         cfg = mock.Mock(mixxx_db=tmp / "host.sqlite", actions_log=tmp / "actions.log")
-        with mock.patch.object(Page, "_start") as start:
-            page = Page(cfg, tmp / "b2b.json")
-            page.stick.setText(str(tmp / "stick"))
-            page.preview()
-            self.assertIn("Load would use the guest's copy of 1", page.output.toPlainText())
-            self.assertIn("A – a    hot cues: yours 0, theirs 3", page.output.toPlainText())
-            page.cue_rule.setCurrentIndex(page.cue_rule.findData("never"))  # an open preview follows the rule
-            self.assertEqual(b2b.settings(tmp / "b2b.json")["prefer_cued"], "never")
-            self.assertIn("Nothing you have would be swapped", page.output.toPlainText())
-            start.assert_not_called()
+        patcher = mock.patch.object(Page, "_start")  # never runs `apply` or `export` for real
+        self.start = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.page = Page(cfg, self.settings, media=[self.media])
 
+    def select(self, guest):
+        t = self.page.sticks
+        t.clearSelection()
+        t.selectRow(next(r for r in range(t.rowCount()) if t.item(r, 0).text() == guest))
+
+    def column(self, table, c):
+        return [table.item(r, c).text() for r in range(table.rowCount())]
+
+    def test_sticks_rules_and_preview(self):
+        p = self.page
+        self.assertEqual(sorted(self.column(p.sticks, 0)), ["Kim", "Sam"])  # PLAIN holds no export
+        self.assertEqual(self.column(p.sticks, 3), ["not loaded"] * 2)
+        self.select("Sam")
+        self.assertEqual(p.rules_for.currentData(), "Sam")
+        self.assertIn("0 new · 1 guest's copy instead of yours · 0 yours", p.preview_summary.text())
+        self.assertEqual(self.column(p.preview, 2), ["guest's copy"])
+        self.assertEqual(self.column(p.preview, 3), ["hot cues: yours 0, theirs 3"])
+
+        p.cue_rule.setCurrentIndex(p.cue_rule.findData("never"))  # Sam's rules only
+        s = b2b.settings(self.settings)
+        self.assertEqual((s["guests"]["Sam"]["prefer_cued"], s["defaults"]["prefer_cued"]), ("never", "none"))
+        self.assertIn("1 yours", p.preview_summary.text())
+        self.select("Kim")
+        self.assertEqual(p.cue_rule.currentData(), "none")  # Kim: still the defaults
+        self.assertIn("1 guest's copy", p.preview_summary.text())
+
+    def test_load_reload_eject(self):
+        p = self.page
+        self.select("Sam")
+        p.reload_button.click()
+        self.start.assert_not_called()
+        self.assertIn("Sam isn't loaded", p.output.toPlainText())
+        p.load_button.click()
+        self.start.assert_called_once_with(["apply"])
+        self.assertEqual(b2b.settings(self.settings)["queue"], [{"op": "load", "root": self.sam}])
+
+        s = b2b.settings(self.settings)  # as if the pass ran, and Sam's rules changed since
+        s["queue"], s["loaded"] = [], {self.sam: "Sam"}
+        s["loaded_rules"] = {self.sam: {**s["defaults"], "prefer_cued": "more"}}
+        b2b.save(s, self.settings)
+        p.refresh()
+        self.assertIn("loaded; rules changed since", self.column(p.sticks, 3)[self.column(p.sticks, 0).index("Sam")])
+        self.select("Sam")
+        p.reload_button.click()
+        p.eject_button.click()
+        self.assertEqual(b2b.settings(self.settings)["queue"],
+                         [{"op": "reload", "root": self.sam}, {"op": "eject", "root": self.sam}])
+
+    def test_export_tab(self):
+        p = self.page
+        drives = [p.export_drive.itemData(i) for i in range(p.export_drive.count())]
+        self.assertEqual(drives, [str(self.media / d) for d in ("PLAIN", "STICK1", "STICK2")])
+        self.assertEqual(p.mode.currentData(), "performance")
+        p.export_drive.setCurrentIndex(0)
+        p.mode.setCurrentIndex(p.mode.findData("maintenance"))
+        p.export_button.click()
+        self.start.assert_called_once_with(["export", str(self.media / "PLAIN"), "--name", p.name.text(),
+                                            "--mode", "maintenance"], progress=True)

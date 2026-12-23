@@ -6,6 +6,7 @@ beatgrid, keys, waveform summary) are {"b64": "..."}. Paths are relative: the st
 somewhere else on the other computer.
 """
 import base64
+import getpass
 import json
 import os
 import re
@@ -30,9 +31,38 @@ def _dec(v):
     return base64.b64decode(v["b64"]) if isinstance(v, dict) else v
 
 
-def export(con, stick: str | Path, guest: str, progress=lambda done, total: None) -> tuple[int, list[str]]:
+MODES = ("performance", "maintenance")
+
+
+def lists_for(con, mode: str, hidden: dict) -> tuple[dict, dict]:
+    """({crate: [track ids]}, {playlist: [track ids]}) as Mixxx shows them in Cratekeeper's `mode`,
+    whichever mode the library is in now. `hidden` is cratekeeper.host.hidden(cfg).
+    performance: without the crates you hid and the crates and playlists mods hide.
+    maintenance: everything, parked ones included."""
+    crates, playlists = {}, {}
+    for cid, name, tid in con.execute("SELECT c.id, c.name, ct.track_id FROM crates c "
+                                      "JOIN crate_tracks ct ON ct.crate_id = c.id ORDER BY c.id, ct.track_id"):
+        crates.setdefault((cid, name), []).append(tid)
+    for pid, name, tid in con.execute("SELECT p.id, p.name, pt.track_id FROM Playlists p JOIN PlaylistTracks pt "
+                                      "ON pt.playlist_id = p.id WHERE p.hidden = 0 ORDER BY p.id, pt.position"):
+        playlists.setdefault((pid, name), []).append(tid)
+    if mode == "performance":
+        out = hidden["want"] | set(hidden["by_mods"]["crates"])
+        crates = {k: v for k, v in crates.items() if k[0] not in out}
+        playlists = {k: v for k, v in playlists.items() if k[0] not in hidden["by_mods"]["playlists"]}
+    elif mode == "maintenance":
+        crates |= {(i, d["name"]): d["tracks"] for i, d in hidden["parked"].items()}
+        playlists |= {(i, d["name"]): [t[0] for t in d["tracks"]] for i, d in hidden["playlists_parked"].items()}
+    else:
+        raise ValueError(f"no mode {mode!r}")
+    return ({n: t for (_, n), t in crates.items() if t}, {n: t for (_, n), t in playlists.items() if t})
+
+
+def export(con, stick: str | Path, guest: str, progress=lambda done, total: None,
+           crates: dict | None = None, playlists: dict | None = None) -> tuple[int, list[str]]:
     """Copy every visible track (audio, library row, cues), crate and playlist onto the stick.
-    Audio already there with the same size isn't copied again. Returns (tracks, warnings)."""
+    Audio already there with the same size isn't copied again. Returns (tracks, warnings).
+    `crates`, `playlists`: {name: [track ids]} to export instead of what the database holds (lists_for)."""
     root = Path(stick) / FOLDER
     cols = db.track_columns(con)
     rows = con.execute(f"SELECT l.id, t.location, {', '.join('l.' + c for c in cols)} FROM library l "
@@ -59,20 +89,41 @@ def export(con, stick: str | Path, guest: str, progress=lambda done, total: None
         files[r[0]] = rel
         progress(i, len(rows))
 
-    def lists(sql):
+    def lists(sql, given):
         out = {}
-        for name, tid in con.execute(sql):
+        for name, tid in (con.execute(sql) if given is None else ((n, t) for n, ids in given.items() for t in ids)):
             if tid in files:
                 out.setdefault(name, []).append(files[tid])
         return out
     lib = {"guest": guest, "tracks": tracks,
-           "crates": lists("SELECT c.name, ct.track_id FROM crates c JOIN crate_tracks ct ON ct.crate_id = c.id"),
+           "crates": lists("SELECT c.name, ct.track_id FROM crates c JOIN crate_tracks ct ON ct.crate_id = c.id", crates),
            "playlists": lists("SELECT p.name, pt.track_id FROM Playlists p JOIN PlaylistTracks pt ON pt.playlist_id = p.id "
-                              "WHERE p.hidden = 0 ORDER BY p.id, pt.position")}
+                              "WHERE p.hidden = 0 ORDER BY p.id, pt.position", playlists)}
     tmp = root / "library.json.part"
     tmp.write_text(json.dumps(lib))
     os.replace(tmp, root / "library.json")
     return len(tracks), warnings
+
+
+def media_dirs() -> list[Path]:
+    """Where the desktop mounts removable drives."""
+    return [Path("/run/media", getpass.getuser()), Path("/media", getpass.getuser()), Path("/media")]
+
+
+def drives(bases=None) -> list[dict]:
+    """Mounted drives: [{"path": Path, "guest": name or None, "tracks": n}]; guest is set when the
+    drive holds a B2B export."""
+    bases = bases or media_dirs()
+    out = []
+    for base in bases:
+        for p in sorted(base.iterdir()) if base.is_dir() else []:
+            if p.is_dir() and p not in bases:  # /media/<you> is a folder of drives, not one
+                try:
+                    lib = json.loads((p / FOLDER / "library.json").read_text())
+                    out.append({"path": p, "guest": lib["guest"], "tracks": len(lib["tracks"])})
+                except (OSError, ValueError, KeyError, TypeError):  # no export, or a damaged one
+                    out.append({"path": p, "guest": None, "tracks": 0})
+    return out
 
 
 def read(root: str | Path) -> dict:

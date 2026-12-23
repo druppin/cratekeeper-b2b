@@ -1,4 +1,4 @@
-"""python -m cratekeeper_b2b export STICK --name NAME   # your library onto a stick
+"""python -m cratekeeper_b2b export STICK --name NAME [--mode performance|maintenance]   # your library onto a stick
 python -m cratekeeper_b2b apply                        # do queued loads and ejects now, if Mixxx is closed
 """
 import argparse
@@ -6,6 +6,7 @@ import getpass
 import logging
 import sys
 from contextlib import closing
+from pathlib import Path
 
 from cratekeeper import db, host, mods
 
@@ -20,14 +21,20 @@ def main(argv=None) -> int:
     e.add_argument("stick")
     e.add_argument("--name", default=getpass.getuser(), help="what the host sees: crates 'B2B · NAME'")
     e.add_argument("--db", help="default: Cratekeeper's mixxx_db")
+    e.add_argument("--mode", choices=stick.MODES, default="performance",
+                   help="the crates and playlists Mixxx shows in this Cratekeeper mode (your mixxx_db only)")
     sub.add_parser("apply")
     a = p.parse_args(argv)
     cfg = host.load_config()
     if a.cmd == "export":
+        mine = a.db is None or Path(a.db).expanduser().resolve() == Path(cfg.mixxx_db).expanduser().resolve()
         with closing(db.connect(a.db or cfg.mixxx_db)) as con:  # read-only: fine while Mixxx runs
-            n, warnings = stick.export(con, a.stick, a.name, lambda i, total: print(f"progress {i}/{total}", flush=True))
+            # another library (--db) has no hidden crates here: exported as it is
+            crates, playlists = stick.lists_for(con, a.mode, host.hidden(cfg)) if mine else (None, None)
+            n, warnings = stick.export(con, a.stick, a.name, lambda i, total: print(f"progress {i}/{total}", flush=True),
+                                       crates, playlists)
         print(*warnings, sep="\n")
-        print(f"exported {n} tracks to {a.stick}/{stick.FOLDER}")
+        print(f"exported {n} tracks to {a.stick}/{stick.FOLDER}" + (f" ({a.mode} mode)" if mine else ""))
         return 0
     if db.mixxx_running():
         print("Mixxx is open: this happens when it closes.")
