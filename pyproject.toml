@@ -1,0 +1,25 @@
+[project]
+name = "cratekeeper-b2b"
+version = "0.1.0"
+description = "Back-to-back sets: take your Mixxx library on a USB stick and load it into another DJ's, as a Cratekeeper mod"
+license = "GPL-2.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+# shortcut: a local checkout until Cratekeeper releases guest_tracks; then pin its tag (git+https://github.com/druppin/cratekeeper@vX.Y.Z)
+dependencies = ["cratekeeper"]
+
+[tool.uv.sources]
+cratekeeper = { path = "../cratekeeper", editable = true }
+
+[project.scripts]
+cratekeeper-b2b = "cratekeeper_b2b.__main__:main"
+
+[project.entry-points."cratekeeper.mods"]
+b2b = "cratekeeper_b2b:mod"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["cratekeeper_b2b"]

@@ -1,0 +1,26 @@
+version = 1
+revision = 5
+requires-python = ">=3.11"
+
+[[package]]
+name = "cratekeeper"
+version = "0.15.1"
+source = { editable = "../cratekeeper" }
+
+[package.metadata]
+requires-dist = [{ name = "pyside6-essentials", marker = "extra == 'gui'", specifier = ">=6.5" }]
+provides-extras = ["gui"]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pyside6-essentials", specifier = ">=6.5" }]
+
+[[package]]
+name = "cratekeeper-b2b"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "cratekeeper" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "cratekeeper", editable = "../cratekeeper" }]
