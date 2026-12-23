@@ -37,11 +37,11 @@ DEFAULT_RULES = {"prefer_cued": "none", "ignore_crates": [], "ignore_playlists":
 
 def settings(path=None) -> dict:
     """{"defaults": rules, "guests": {name: rules}, "queue": [...], "loaded": {root: guest},
-    "loaded_rules": {root: the rules it was loaded with}}."""
+    "loaded_rules": {root: the rules it was loaded with}, "export_formats": the Export tab's ticks}."""
     s = lists.read_json(path or settings_path(), {})
     old = {k: s.pop(k) for k in DEFAULT_RULES if k in s}  # 0.1.0 before per-guest rules: everyone's rules
     s["defaults"] = {**DEFAULT_RULES, **old, **s.get("defaults", {})}
-    return {"guests": {}, "queue": [], "loaded": {}, "loaded_rules": {}, **s}
+    return {"guests": {}, "queue": [], "loaded": {}, "loaded_rules": {}, "export_formats": ["b2b"], **s}
 
 
 def rules_for(s: dict, guest: str) -> dict:
@@ -127,10 +127,14 @@ def load(ctx, root: str, s: dict) -> str:
             tids[t["file"]] = mine
         for tid in tids.values():
             ctx.add_to_crate(f"{PREFIX}{guest}: {FULL}", tid)
-        for name, files in {**lib["playlists"], **lib["crates"]}.items():
+        for name, files in lib["crates"].items():
             for f in files:
                 if f in tids:
                     ctx.add_to_crate(f"{PREFIX}{guest}: {name}", tids[f])
+        for name, files in lib["playlists"].items():  # in the guest's order
+            for f in files:
+                if f in tids:
+                    ctx.add_to_playlist(f"{PREFIX}{guest}: {name}", tids[f])
     s["loaded"][root] = guest
     s["guests"].setdefault(guest, rules)  # a new guest keeps these, whatever the defaults become
     s["loaded_rules"][root] = rules
@@ -143,10 +147,12 @@ def eject(ctx, root: str, s: dict) -> str:
     with ctx.write():
         for t in db.rows_under(ctx.con, root).keys() & ctx.added_tracks():
             ctx.hide_added_track(t, f"{guest}'s stick ejected")
-        crates = [n for _, n, *_ in db.crates(ctx.con) if guest and (n == PREFIX + guest or n.startswith(f"{PREFIX}{guest}: "))]  # bare name: 0.1.0's full-library crate
-        for n in crates:
+        mine = lambda n: guest and (n == PREFIX + guest or n.startswith(f"{PREFIX}{guest}: "))  # bare name: 0.1.0's full-library crate
+        crates = [(ctx.delete_crate, n) for _, n, *_ in db.crates(ctx.con) if mine(n)]
+        playlists = [(ctx.delete_playlist, n) for (n,) in ctx.con.execute("SELECT name FROM Playlists WHERE hidden = 0") if mine(n)]
+        for delete, n in crates + playlists:
             try:
-                ctx.delete_crate(n, f"{guest}'s stick ejected")
+                delete(n, f"{guest}'s stick ejected")
             except Refused as e:  # you protected it: it stays, nothing else is lost
                 log.warning("b2b: %s", e)
     s["loaded"].pop(root, None)
@@ -171,7 +177,7 @@ def unmount(root: str) -> str:
 
 class B2B:
     name, version = "b2b", "0.1.0"
-    owns = Owns(crate_prefixes=frozenset({PREFIX}), guest_tracks=True)
+    owns = Owns(crate_prefixes=frozenset({PREFIX}), playlist_prefixes=frozenset({PREFIX}), guest_tracks=True)
 
     def __init__(self, path=None):
         self._path = path  # tests; else <state_dir>/b2b.json

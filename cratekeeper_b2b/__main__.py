@@ -1,4 +1,4 @@
-"""python -m cratekeeper_b2b export STICK --name NAME [--mode performance|maintenance]   # your library onto a stick
+"""python -m cratekeeper_b2b export STICK --name NAME [--mode performance|maintenance] [--format b2b,serato]
 python -m cratekeeper_b2b apply                        # do queued loads and ejects now, if Mixxx is closed
 """
 import argparse
@@ -23,18 +23,22 @@ def main(argv=None) -> int:
     e.add_argument("--db", help="default: Cratekeeper's mixxx_db")
     e.add_argument("--mode", choices=stick.MODES, default="performance",
                    help="the crates and playlists Mixxx shows in this Cratekeeper mode (your mixxx_db only)")
+    e.add_argument("--format", default="b2b", type=lambda v: tuple(dict.fromkeys(v.split(","))),
+                   help="b2b (Load with rules), serato (plug in live: Mixxx's Serato sidebar), or both: b2b,serato")
     sub.add_parser("apply")
     a = p.parse_args(argv)
     cfg = host.load_config()
     if a.cmd == "export":
+        if not a.format or set(a.format) - set(stick.FORMATS):
+            p.error(f"--format: one or more of {', '.join(stick.FORMATS)}, comma-separated")
         mine = a.db is None or Path(a.db).expanduser().resolve() == Path(cfg.mixxx_db).expanduser().resolve()
         with closing(db.connect(a.db or cfg.mixxx_db)) as con:  # read-only: fine while Mixxx runs
             # another library (--db) has no hidden crates here: exported as it is
-            crates, playlists = stick.lists_for(con, a.mode, host.hidden(cfg)) if mine else (None, None)
+            crates, playlists = stick.lists_for(con, a.mode, host.hidden(cfg), host.performance_only(cfg)) if mine else (None, None)
             n, warnings = stick.export(con, a.stick, a.name, lambda i, total: print(f"progress {i}/{total}", flush=True),
-                                       crates, playlists)
+                                       crates, playlists, a.format)
         print(*warnings, sep="\n")
-        print(f"exported {n} tracks to {a.stick}/{stick.FOLDER}" + (f" ({a.mode} mode)" if mine else ""))
+        print(f"exported {n} tracks to {a.stick}/{stick.FOLDER}" + (f" ({a.mode} mode)" if mine else "") + f": {', '.join(a.format)}")
         return 0
     if db.mixxx_running():
         print("Mixxx is open: this happens when it closes.")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QFileSystemWatcher, QProcess, Qt
 from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
@@ -130,6 +130,13 @@ class Page(QWidget):
             self.mode.addItem(m, m)
         self.mode_hint = _hint(MODE_HINTS["performance"])
         self.mode.currentIndexChanged.connect(lambda: self.mode_hint.setText(MODE_HINTS[self.mode.currentData()]))
+        ticked = b2b.settings(self._path)["export_formats"]
+        self.formats = {"b2b": QCheckBox("B2B: the host Loads it, with their rules"),
+                        "serato": QCheckBox("Serato: the host plugs it in, even with Mixxx open, "
+                                            "and plays it from Mixxx's Serato sidebar (no cues yet)")}
+        for k, box in self.formats.items():
+            box.setChecked(k in ticked)
+            box.toggled.connect(self._set_formats)
         self.export_button = QPushButton("Export my library")
         self.export_button.clicked.connect(self.export)
 
@@ -145,16 +152,30 @@ class Page(QWidget):
         m.addWidget(_row(self.mode, None))
         m.addWidget(self.mode_hint)
         f.addRow("Crates from:", mode)
+        fmt = QWidget()
+        v = QVBoxLayout(fmt)
+        v.setContentsMargins(0, 0, 0, 0)
+        for box in self.formats.values():
+            v.addWidget(box)
+        f.addRow("Formats:", fmt)
         f.addRow(_row(None, self.export_button))
         return w
 
+    def _set_formats(self):
+        s = b2b.settings(self._path)
+        s["export_formats"] = [k for k, box in self.formats.items() if box.isChecked()]
+        b2b.save(s, self._path)
+
     def export(self):
         d = self.export_drive.currentData()
+        formats = [k for k, box in self.formats.items() if box.isChecked()]
         if not d or not Path(d).is_dir():
             self.output.setPlainText("Plug in a drive, or pick a folder with Other folder…")
+        elif not formats:
+            self.output.setPlainText("Tick a format: B2B, Serato or both.")
         elif self.name.text().strip():
-            self._start(["export", d, "--name", self.name.text().strip(), "--mode", self.mode.currentData()],
-                        progress=True)
+            self._start(["export", d, "--name", self.name.text().strip(), "--mode", self.mode.currentData(),
+                         "--format", ",".join(formats)], progress=True)
 
     # --- Import -----------------------------------------------------------------------------------
     def _import_tab(self, crates, playlists) -> QWidget:

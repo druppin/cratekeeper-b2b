@@ -4,6 +4,8 @@ library.json: {"guest": name, "tracks": [{"file": path under B2B/, "row": {libra
 "cues": [{cue column: value}]}], "crates": {name: [file]}, "playlists": {name: [file]}}. Bytes (the
 beatgrid, keys, waveform summary) are {"b64": "..."}. Paths are relative: the stick mounts
 somewhere else on the other computer.
+
+Optionally also <stick>/_Serato_/ (write_serato), which Mixxx's own Serato sidebar reads while it runs.
 """
 import base64
 import getpass
@@ -11,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from pathlib import Path
 
 from cratekeeper import db
@@ -32,13 +35,74 @@ def _dec(v):
 
 
 MODES = ("performance", "maintenance")
+FORMATS = ("b2b", "serato")
+SERATO = "_Serato_"
+SERATO_MARK = "made by B2B"  # so a real Serato library on the stick is never overwritten
 
 
-def lists_for(con, mode: str, hidden: dict) -> tuple[dict, dict]:
+def _field(tag: str, data: bytes) -> bytes:
+    return tag.encode() + struct.pack(">I", len(data)) + data
+
+
+def _text(tag: str, value) -> bytes:
+    return _field(tag, str(value).encode("utf-16-be"))
+
+
+def _put(path: Path, data: bytes) -> None:
+    path.with_name(path.name + ".part").write_bytes(data)
+    os.replace(path.with_name(path.name + ".part"), path)
+
+
+def write_serato(stick, lib: dict) -> list[str]:
+    """<stick>/_Serato_/database V2 with every track, and Subcrates/<name>.crate for each crate and
+    playlist (in order), as Mixxx 2.5's Serato feature reads them (src/library/serato/seratofeature.cpp):
+    fields are 4-byte tag, 4-byte big-endian length, UTF-16BE text; paths are relative to the stick.
+    Returns warnings. shortcut: no cue/beatgrid tags in the audio, so Mixxx analyses on load; add
+    Serato Markers2/BeatGrid tags if the live route is used for real."""
+    base = Path(stick) / SERATO
+    if (base / "database V2").exists() and not (base / SERATO_MARK).exists():
+        return [f"Serato: left alone, {base} holds a real Serato library"]
+    subs = base / "Subcrates"
+    subs.mkdir(parents=True, exist_ok=True)
+    (base / SERATO_MARK).touch()
+    tags = {"tsng": "title", "tart": "artist", "talb": "album", "tgen": "genre", "tcom": "comment",
+            "tgrp": "grouping", "tkey": "key"}
+    out = _text("vrsn", "2.0/Serato Scratch LIVE Database")
+    for t in lib["tracks"]:
+        r = t["row"]
+        f = _text("pfil", f"{FOLDER}/{t['file']}")
+        f += b"".join(_text(tag, r[c]) for tag, c in tags.items() if isinstance(r.get(c), str) and r[c])
+        if isinstance(r.get("bpm"), (int, float)) and r["bpm"] > 0:
+            f += _text("tbpm", f"{r['bpm']:.2f}")
+        if isinstance(r.get("duration"), (int, float)) and r["duration"] > 0:
+            f += _text("tlen", int(r["duration"]))
+        if str(r.get("year") or "")[:4].isdigit():
+            f += _text("ttyr", str(r["year"])[:4])
+        out += _field("otrk", f)
+    _put(base / "database V2", out)
+    for old in subs.glob("*.crate"):  # ours (the mark says so): the last export's lists
+        old.unlink()
+    taken = set()
+    for kind, lists in (("crate", lib["crates"]), ("playlist", lib["playlists"])):
+        for name, files in lists.items():
+            stem = _safe(name.replace(".", "_"), "unnamed")  # Mixxx names a crate up to the first "."
+            if stem.lower() in taken:  # FAT is case-insensitive; a crate and a playlist may share a name
+                stem = f"{stem} ({kind})"
+            n = 2
+            while stem.lower() in taken:
+                stem, n = f"{stem} {n}", n + 1
+            taken.add(stem.lower())
+            _put(subs / f"{stem}.crate", _text("vrsn", "1.0/Serato ScratchLive Crate") +
+                 b"".join(_field("otrk", _text("ptrk", f"{FOLDER}/{file}")) for file in files))
+    return []
+
+
+def lists_for(con, mode: str, hidden: dict, only: dict | None = None) -> tuple[dict, dict]:
     """({crate: [track ids]}, {playlist: [track ids]}) as Mixxx shows them in Cratekeeper's `mode`,
     whichever mode the library is in now. `hidden` is cratekeeper.host.hidden(cfg).
     performance: without the crates you hid and the crates and playlists mods hide.
-    maintenance: everything, parked ones included."""
+    maintenance: everything, parked ones included.
+    `only` is cratekeeper.host.performance_only(cfg): left out in both modes."""
     crates, playlists = {}, {}
     for cid, name, tid in con.execute("SELECT c.id, c.name, ct.track_id FROM crates c "
                                       "JOIN crate_tracks ct ON ct.crate_id = c.id ORDER BY c.id, ct.track_id"):
@@ -46,6 +110,9 @@ def lists_for(con, mode: str, hidden: dict) -> tuple[dict, dict]:
     for pid, name, tid in con.execute("SELECT p.id, p.name, pt.track_id FROM Playlists p JOIN PlaylistTracks pt "
                                       "ON pt.playlist_id = p.id WHERE p.hidden = 0 ORDER BY p.id, pt.position"):
         playlists.setdefault((pid, name), []).append(tid)
+    only = only or {"crates": {}, "playlists": {}}
+    crates = {k: v for k, v in crates.items() if k[0] not in only["crates"]}
+    playlists = {k: v for k, v in playlists.items() if k[0] not in only["playlists"]}
     if mode == "performance":
         out = hidden["want"] | set(hidden["by_mods"]["crates"])
         crates = {k: v for k, v in crates.items() if k[0] not in out}
@@ -59,10 +126,13 @@ def lists_for(con, mode: str, hidden: dict) -> tuple[dict, dict]:
 
 
 def export(con, stick: str | Path, guest: str, progress=lambda done, total: None,
-           crates: dict | None = None, playlists: dict | None = None) -> tuple[int, list[str]]:
+           crates: dict | None = None, playlists: dict | None = None, formats=("b2b",)) -> tuple[int, list[str]]:
     """Copy every visible track (audio, library row, cues), crate and playlist onto the stick.
     Audio already there with the same size isn't copied again. Returns (tracks, warnings).
-    `crates`, `playlists`: {name: [track ids]} to export instead of what the database holds (lists_for)."""
+    `crates`, `playlists`: {name: [track ids]} to export instead of what the database holds (lists_for).
+    `formats`: "b2b" (library.json, for Load) and/or "serato" (write_serato, for plugging in live)."""
+    if not formats or set(formats) - set(FORMATS):
+        raise ValueError(f"formats: one or more of {FORMATS}")
     root = Path(stick) / FOLDER
     cols = db.track_columns(con)
     rows = con.execute(f"SELECT l.id, t.location, {', '.join('l.' + c for c in cols)} FROM library l "
@@ -99,9 +169,10 @@ def export(con, stick: str | Path, guest: str, progress=lambda done, total: None
            "crates": lists("SELECT c.name, ct.track_id FROM crates c JOIN crate_tracks ct ON ct.crate_id = c.id", crates),
            "playlists": lists("SELECT p.name, pt.track_id FROM Playlists p JOIN PlaylistTracks pt ON pt.playlist_id = p.id "
                               "WHERE p.hidden = 0 ORDER BY p.id, pt.position", playlists)}
-    tmp = root / "library.json.part"
-    tmp.write_text(json.dumps(lib))
-    os.replace(tmp, root / "library.json")
+    if "b2b" in formats:
+        _put(root / "library.json", json.dumps(lib).encode())
+    if "serato" in formats:
+        warnings += write_serato(stick, lib)
     return len(tracks), warnings
 
 

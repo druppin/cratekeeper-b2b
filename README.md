@@ -17,12 +17,24 @@ exporting again copies only new audio. Use an exFAT stick for files over 4 GB.
   mode, so not the ones you hid on the Cratekeeper tab nor the ones mods hide.
 - **maintenance:** every crate and playlist, hidden ones included.
 
-Every track goes along either way.
+Every track goes along either way. Crates and playlists a mod marks performance only (like
+suggest-next's `~Suggested next`) never go along, in either mode.
+
+**Formats** (tick one or both; remembered):
+
+- **B2B** (ticked at first): `B2B/library.json`, for the host's Import tab (Load, with their rules).
+- **Serato:** `_Serato_/database V2` and a `_Serato_/Subcrates/<name>.crate` for each crate and
+  playlist, which Mixxx's own **Serato** sidebar reads, even while Mixxx is open: the live backup,
+  no Load needed. Export to the drive itself (Mixxx looks for `_Serato_` only at the top of drives
+  under `/media` and `/run/media/<you>`). No cues or beatgrids yet: Mixxx analyses tracks as they
+  load. A stick holding a real Serato library is left alone. Played tracks stay in the host's
+  library after the stick is pulled.
 
 **Import** (the host): every plugged-in guest stick is listed with its status. Select one or more and:
 
-- **Load:** the guest's tracks are added, playing from the stick, in crates
-  `B2B · <guest>: Full library` (everything) and `B2B · <guest>: <their crate or playlist>`.
+- **Load:** the guest's tracks are added, playing from the stick, in the crate
+  `B2B · <guest>: Full library` (everything), their crates as crates `B2B · <guest>: <crate>` and
+  their playlists as playlists `B2B · <guest>: <playlist>`, in their order.
 - **Reload with current rules:** for a loaded guest whose rules you changed (the list says so).
 - **Eject:** hides the guest's tracks again, deletes those crates and unmounts the stick. Do this
   before pulling it out. A stick pulled without Eject is cleaned up at the next pass.
@@ -46,8 +58,9 @@ Settings and the queue are in `<state_dir>/b2b.json`.
 
 ## Owns
 
-Crates starting with `B2B · ` and `guest_tracks` (adds tracks; hides only the ones it added).
-Needs a Cratekeeper with `guest_tracks` (not released yet).
+Crates and playlists starting with `B2B · `, and `guest_tracks` (adds tracks; hides only the ones it
+added). Needs a Cratekeeper with `guest_tracks`, mod playlists and `performance_only` (not released
+yet: branch `mod-playlists-performance-only`).
 
 ## Tests
 

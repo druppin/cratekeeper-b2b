@@ -28,7 +28,7 @@ class B2BTest(unittest.TestCase):
             con.execute("INSERT INTO crates (id, name) VALUES (1, 'Jungle')")
             con.execute("INSERT INTO crate_tracks VALUES (1, 3), (1, 1)")
             con.execute("INSERT INTO Playlists (id, name, position, hidden) VALUES (1, 'Opener', 1, 0)")
-            con.execute("INSERT INTO PlaylistTracks (playlist_id, track_id, position) VALUES (1, 2, 1)")
+            con.execute("INSERT INTO PlaylistTracks (playlist_id, track_id, position) VALUES (1, 3, 2), (1, 2, 1)")
         h = [str(self.tmp / "host" / f"{n}.mp3") for n in ("a", "c", "b")]
         make_db(self.tmp / "host.sqlite", [(p, 1) for p in h], str(self.tmp / "host"))
         with closing(sqlite3.connect(self.tmp / "host.sqlite")) as con, con:
@@ -57,7 +57,7 @@ class B2BTest(unittest.TestCase):
         root = str(self.stick / stick.FOLDER)
         lib = stick.read(root)
         self.assertEqual(lib["crates"], {"Jungle": ["music/A/x.mp3", "music/A/a.mp3"]})
-        self.assertEqual(lib["playlists"], {"Opener": ["music/A/c.mp3"]})
+        self.assertEqual(lib["playlists"], {"Opener": ["music/A/c.mp3", "music/A/x.mp3"]})
 
         b2b.save({"ignore_crates": ["Old rips"]}, self.settings)
         b2b.queue("load", root, self.settings)
@@ -73,7 +73,9 @@ class B2BTest(unittest.TestCase):
             self.assertEqual(set(everything), {1, c, x})  # the host's a; the guest's c (preferred) and x
             self.assertIsNone(db.track_id(con, f"{root}/music/A/a.mp3"))
             self.assertEqual(set(db.crate_members(con, "B2B · Sam: Jungle")), {1, x})
-            self.assertEqual(set(db.crate_members(con, "B2B · Sam: Opener")), {c})
+            self.assertEqual(db.crate_members(con, "B2B · Sam: Opener"), {})  # a playlist now, in their order
+            self.assertEqual([t for (t,) in con.execute("SELECT pt.track_id FROM PlaylistTracks pt JOIN Playlists p "
+                              "ON p.id = pt.playlist_id WHERE p.name = 'B2B · Sam: Opener' ORDER BY pt.position")], [c, x])
             self.assertEqual(tuple(con.execute("SELECT bpm, beats FROM library WHERE id = ?", (x,)).fetchone()), (174, b"\x01\x02"))
             self.assertEqual(len(db.hot_cues(con, x)), 2)
         s = b2b.settings(self.settings)
@@ -85,6 +87,7 @@ class B2BTest(unittest.TestCase):
         with closing(self.host()) as con:
             self.assertEqual(len(db.library_paths(con)), 3)  # the host's own, untouched
             self.assertEqual([n for _, n, *_ in db.crates(con)], ["Old rips"])
+            self.assertEqual(con.execute("SELECT count(*) FROM Playlists WHERE name LIKE 'B2B%'").fetchone()[0], 0)
         b2b.unmount.assert_called_once_with(root)
         self.assertEqual(b2b.settings(self.settings)["loaded"], {})
 
@@ -104,6 +107,7 @@ class B2BTest(unittest.TestCase):
         with closing(self.host()) as con:
             self.assertEqual(len(db.library_paths(con)), 3)
             self.assertFalse([n for _, n, *_ in db.crates(con) if n.startswith("B2B · Sam")])
+            self.assertEqual(con.execute("SELECT count(*) FROM Playlists WHERE name LIKE 'B2B%'").fetchone()[0], 0)
         b2b.unmount.assert_not_called()
 
     def cue_stick(self, host_a_cues: int):
@@ -207,10 +211,45 @@ class B2BTest(unittest.TestCase):
             self.assertEqual(stick.lists_for(con, "maintenance", hidden),
                              ({"Old rips": [2], "_holes": [1], "mine, hidden": [3], "parked": [3]},
                               {"Set": [1], "old set": [2]}))
+            only = {"crates": {1: "suggest-next"}, "playlists": {1: "suggest-next"}}  # never exported, either mode
+            for mode in stick.MODES:
+                crates, playlists = stick.lists_for(con, mode, hidden, only)
+                self.assertNotIn("Old rips", crates)
+                self.assertNotIn("Set", playlists)
         with closing(db.connect(self.tmp / "guest.sqlite")) as con:  # what export writes: the lists given
             stick.export(con, self.stick, "Sam", crates={"Picked": [3]}, playlists={})
         lib = stick.read(self.stick / stick.FOLDER)
         self.assertEqual((lib["crates"], lib["playlists"]), ({"Picked": ["music/A/x.mp3"]}, {}))
+
+    def test_serato_export(self):
+        def fields(data):  # as Mixxx's seratofeature.cpp reads them
+            out, i = [], 0
+            while i < len(data):
+                tag, n = data[i:i + 4].decode(), int.from_bytes(data[i + 4:i + 8], "big")
+                out.append((tag, data[i + 8:i + 8 + n]))
+                i += 8 + n
+            self.assertEqual(i, len(data))
+            return out
+        text = lambda b: b.decode("utf-16-be")
+        with closing(db.connect(self.tmp / "guest.sqlite")) as con:
+            stick.export(con, self.stick, "Sam", formats=("serato",))
+        self.assertFalse((self.stick / stick.FOLDER / "library.json").exists())  # B2B not ticked
+        base = self.stick / "_Serato_"
+        tracks = [dict((t, text(v)) for t, v in fields(v)) for t, v in fields((base / "database V2").read_bytes()) if t == "otrk"]
+        self.assertEqual(sorted(t["pfil"] for t in tracks), ["B2B/music/A/a.mp3", "B2B/music/A/c.mp3", "B2B/music/A/x.mp3"])
+        self.assertTrue(all((self.stick / t["pfil"]).is_file() for t in tracks))  # relative to the stick, as Mixxx resolves them
+        self.assertEqual(next(t for t in tracks if t["pfil"].endswith("x.mp3"))["tbpm"], "174.00")
+        crate = lambda name: [text(fields(v)[0][1]) for t, v in fields((base / "Subcrates" / f"{name}.crate").read_bytes()) if t == "otrk"]
+        self.assertEqual(crate("Opener"), ["B2B/music/A/c.mp3", "B2B/music/A/x.mp3"])  # a playlist keeps its order
+        self.assertEqual(sorted(crate("Jungle")), ["B2B/music/A/a.mp3", "B2B/music/A/x.mp3"])
+
+        (base / stick.SERATO_MARK).unlink()  # a real Serato library: never overwritten
+        before = (base / "database V2").read_bytes()
+        with closing(db.connect(self.tmp / "guest.sqlite")) as con:
+            n, warnings = stick.export(con, self.stick, "Sam", formats=("b2b", "serato"))
+        self.assertEqual((base / "database V2").read_bytes(), before)
+        self.assertIn("holds a real Serato library", warnings[-1])
+        self.assertTrue((self.stick / stick.FOLDER / "library.json").exists())
 
     def test_drives(self):
         media = self.tmp / "media"
@@ -313,4 +352,12 @@ class PageTest(unittest.TestCase):
         p.mode.setCurrentIndex(p.mode.findData("maintenance"))
         p.export_button.click()
         self.start.assert_called_once_with(["export", str(self.media / "PLAIN"), "--name", p.name.text(),
-                                            "--mode", "maintenance"], progress=True)
+                                            "--mode", "maintenance", "--format", "b2b"], progress=True)
+        self.start.reset_mock()
+        p.formats["b2b"].setChecked(False)
+        p.export_button.click()
+        self.start.assert_not_called()  # nothing ticked: says so
+        p.formats["serato"].setChecked(True)
+        self.assertEqual(b2b.settings(self.settings)["export_formats"], ["serato"])  # remembered
+        p.export_button.click()
+        self.assertEqual(self.start.call_args.args[0][-2:], ["--format", "serato"])

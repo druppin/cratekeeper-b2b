@@ -28,7 +28,9 @@ v0.1.0 are released. Findings and reasoning are in `NOTES.md`.
 
 Both are needed before Cratekeeper v0.16.0 is released, because B2B depends on them.
 
-## 2. B2B, once Cratekeeper has those
+## 2. B2B, once Cratekeeper has those (code and tests done 2026-12-23; DEV check left)
+
+Cratekeeper's side is on its branch `mod-playlists-performance-only` (24ec2da), not merged or pushed.
 
 - **Export:** leave out performance-only crates and playlists in both modes.
 - **Import:** turn the guest's playlists into playlists named `B2B · <guest>: <playlist>`, in order,
@@ -70,7 +72,8 @@ Both are needed before Cratekeeper v0.16.0 is released, because B2B depends on t
 
 - **Waveforms on the stick,** so they show up right away. Needs a Cratekeeper write permission for
   `track_analysis` and the analysis files.
-- **Serato export, as the live backup.** Export also writes what Mixxx's Serato sidebar reads, so the
+- **Serato export, as the live backup** (database and crates done 2026-12-23, tested in code; DEV check
+  and cue/beatgrid tags left). Export also writes what Mixxx's Serato sidebar reads, so the
   host can plug the stick in with Mixxx already open (even mid-set) and play from it without a B2B
   Load. Mixxx does that import itself, so no Cratekeeper write is needed during the set.
   - **Opt in, per export:** the Export tab gets a tick box for each format, "B2B (Load with rules)" and
