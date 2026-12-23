@@ -70,8 +70,23 @@ Both are needed before Cratekeeper v0.16.0 is released, because B2B depends on t
 
 - **Waveforms on the stick,** so they show up right away. Needs a Cratekeeper write permission for
   `track_analysis` and the analysis files.
-- **Serato tags,** for guests who use Serato or only have loose files. Test it on DEV first: do cues
-  and grid arrive on load in Mixxx 2.5.6? See `NOTES.md`.
+- **Serato export, as the live backup.** Export also writes what Mixxx's Serato sidebar reads, so the
+  host can plug the stick in with Mixxx already open (even mid-set) and play from it without a B2B
+  Load. Mixxx does that import itself, so no Cratekeeper write is needed during the set.
+  - **Opt in, per export:** the Export tab gets a tick box for each format, "B2B (Load with rules)" and
+    "Serato (plug in live)". The user picks one or both, and the last choice is remembered. B2B stays
+    ticked by default and Serato starts unticked. Export refuses to run with neither ticked. On the
+    command line: `--format b2b,serato`.
+  - **On the stick:** a `_Serato_` folder (`database V2` plus a `Subcrates/<crate>.crate` for each crate and
+    playlist), and Serato tags (cues, loops, colors, beatgrid) in the copied files only, never in your
+    originals.
+  - **Test by hand on DEV first:** with DEV Mixxx open, plug in a stick with a hand-made `_Serato_`
+    folder and tagged files. Does the Serato sidebar show the crates, and do the cues and grid
+    arrive? Check the exact files Mixxx 2.5.6 needs in its source before writing any.
+  - **What it doesn't do:** no rules and no "yours instead" for songs you already have. Tracks you
+    play stay in your library after the stick is pulled. B2B's next pass could hide them (it would
+    need a claim on rows Mixxx added).
+  - **Also helps:** guests on Serato, or with loose files, get their cues too (see `NOTES.md`).
 
 ---
 
