@@ -5,11 +5,7 @@ description = "Back-to-back sets: take your Mixxx library on a USB stick and loa
 license = "GPL-2.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-# shortcut: a local checkout until Cratekeeper releases guest_tracks; then pin its tag (git+https://github.com/druppin/cratekeeper@vX.Y.Z)
-dependencies = ["cratekeeper"]
-
-[tool.uv.sources]
-cratekeeper = { path = "../cratekeeper", editable = true }
+dependencies = ["cratekeeper @ git+https://github.com/druppin/cratekeeper@v0.16.0"]
 
 [project.scripts]
 cratekeeper-b2b = "cratekeeper_b2b.__main__:main"

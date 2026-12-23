@@ -59,8 +59,7 @@ Settings and the queue are in `<state_dir>/b2b.json`.
 ## Owns
 
 Crates and playlists starting with `B2B · `, and `guest_tracks` (adds tracks; hides only the ones it
-added). Needs a Cratekeeper with `guest_tracks`, mod playlists and `performance_only` (not released
-yet: branch `mod-playlists-performance-only`).
+added). Needs Cratekeeper v0.16.0 or later.
 
 ## Tests
 

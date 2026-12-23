@@ -4,15 +4,8 @@ requires-python = ">=3.11"
 
 [[package]]
 name = "cratekeeper"
-version = "0.15.1"
-source = { editable = "../cratekeeper" }
-
-[package.metadata]
-requires-dist = [{ name = "pyside6-essentials", marker = "extra == 'gui'", specifier = ">=6.5" }]
-provides-extras = ["gui"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pyside6-essentials", specifier = ">=6.5" }]
+version = "0.16.0"
+source = { git = "https://github.com/druppin/cratekeeper?rev=v0.16.0#a54369395dcfad9f83dc59fad3a4bbeec60540ce" }
 
 [[package]]
 name = "cratekeeper-b2b"
@@ -23,4 +16,4 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "cratekeeper", editable = "../cratekeeper" }]
+requires-dist = [{ name = "cratekeeper", git = "https://github.com/druppin/cratekeeper?rev=v0.16.0" }]
